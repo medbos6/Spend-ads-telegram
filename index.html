@@ -149,6 +149,33 @@
     background:transparent;border:1px solid var(--line);color:var(--muted);
     font-family:var(--ar);font-size:12.5px;cursor:pointer
   }
+  .tot{cursor:pointer}
+  .tot .nm .chev{color:#4E6E8E;font-size:12px;margin-inline-start:4px}
+
+  .sheet{position:fixed;inset:0;z-index:50;background:rgba(4,10,17,.72);display:flex;align-items:flex-end}
+  .sheet[hidden]{display:none}
+  .sheet-in{
+    width:100%;max-height:86vh;overflow-y:auto;background:var(--surface);
+    border:1px solid var(--line);border-radius:20px 20px 0 0;
+    padding:16px 14px calc(22px + env(safe-area-inset-bottom))
+  }
+  .sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+  .sheet-head>div{font-size:16px;font-weight:700}
+  .sheet-head button{
+    width:34px;height:34px;flex:none;border-radius:10px;border:1px solid var(--line);
+    background:var(--surface-2);color:var(--muted);font-size:15px;cursor:pointer
+  }
+  .kpis{display:flex;gap:8px;margin:12px 0 14px}
+  .kpi{flex:1;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:9px 10px}
+  .kpi u{display:block;text-decoration:none;font-size:10.5px;color:var(--muted);margin-bottom:3px}
+  .kpi b{font-family:var(--mono);font-size:14.5px;font-weight:600}
+  .drow{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px dashed #1E3550}
+  .drow:last-child{border-bottom:0}
+  .drow .dd{flex:none;width:74px;font-family:var(--mono);font-size:11.5px;color:var(--muted);direction:ltr;text-align:start}
+  .drow .db{flex:1;height:8px;border-radius:99px;background:#0E1C2B;overflow:hidden}
+  .drow .db i{display:block;height:100%;border-radius:99px}
+  .drow .dv{flex:none;font-family:var(--mono);font-size:13.5px;font-weight:600;min-width:62px;text-align:end}
+
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -220,15 +247,28 @@
 
 <div class="card">
   <div class="tools">
-    <button id="exp">تصدير CSV</button>
+    <button id="dl">تنزيل CSV</button>
+    <button id="exp">نسخ CSV</button>
     <button id="bak">نسخة احتياطية</button>
-    <button id="wipe" class="warn">مسح الكل</button>
+  </div>
+  <div class="tools" style="margin-top:8px">
+    <button id="wipe" class="warn">مسح كل البيانات</button>
   </div>
   <textarea id="csv" hidden readonly></textarea>
   <div id="bakBox" hidden>
     <div class="sub" style="margin-top:10px">انسخ هذا النص واحفظه عندك. للاستعادة: الصق النص هنا ثم اضغط «استعادة».</div>
     <textarea id="bakText" spellcheck="false"></textarea>
     <div class="tools"><button id="restore">استعادة من النص</button></div>
+  </div>
+</div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-in">
+    <div class="sheet-head">
+      <div id="sheetTitle">—</div>
+      <button id="sheetClose" aria-label="إغلاق">✕</button>
+    </div>
+    <div id="sheetBody"></div>
   </div>
 </div>
 
@@ -489,16 +529,55 @@ function renderSummary(){
     const t = out[c.id];
     const share = grand > 0 ? Math.round(t.sum/grand*100) : 0;
     const avg = t.days ? t.sum/t.days : 0;
-    return `<div class="tot">
+    return `<div class="tot" data-open="${c.id}">
       <div class="line">
-        <div class="nm">${c.flag} ${c.name} <span class="meta">${share}%</span></div>
+        <div class="nm">${c.flag} ${c.name} <span class="meta">${share}%</span><span class="chev">›</span></div>
         <div class="vl" style="color:${t.sum?c.color:'#5C7A96'}">${SYM[state.currency]} <span class="num">${fmt(t.sum)}</span></div>
       </div>
       <div class="track"><i style="width:${max? (t.sum/max*100):0}%;background:${c.color}"></i></div>
       <div class="meta" style="margin-top:4px">${t.days ? `${t.days} يوم · متوسط ${SYM[state.currency]} ${fmt(avg)} لليوم` : 'لا يوجد صرف مسجّل'}</div>
     </div>`;
   }).join('');
+
+  document.querySelectorAll('[data-open]').forEach(el=>{
+    el.addEventListener('click', ()=> openCountry(el.dataset.open));
+  });
 }
+
+const PERIOD_LABEL = {today:'اليوم', week:'آخر ٧ أيام', month:'هذا الشهر', year:'هذه السنة', all:'كل الفترة'};
+
+function openCountry(id){
+  const c = COUNTRIES.find(x=>x.id===id);
+  const rows = Object.keys(state.entries)
+    .filter(k=> inRange(k) && Number(state.entries[k][id]) > 0)
+    .sort().reverse()
+    .map(k=>({k, v: Number(state.entries[k][id])}));
+
+  const sum = rows.reduce((a,r)=>a+r.v, 0);
+  const max = rows.reduce((a,r)=>Math.max(a,r.v), 0);
+  const avg = rows.length ? sum/rows.length : 0;
+
+  document.getElementById('sheetTitle').textContent = `${c.flag} ${c.name} · ${PERIOD_LABEL[range]}`;
+  document.getElementById('sheetBody').innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><u>الإجمالي</u><b style="color:${c.color}">${SYM[state.currency]} ${fmt(sum)}</b></div>
+      <div class="kpi"><u>عدد الأيام</u><b>${rows.length}</b></div>
+      <div class="kpi"><u>متوسط اليوم</u><b>${fmt(avg)}</b></div>
+    </div>
+    ${rows.length ? rows.map(r=>`
+      <div class="drow">
+        <div class="dd">${r.k}</div>
+        <div class="db"><i style="width:${max? (r.v/max*100):0}%;background:${c.color}"></i></div>
+        <div class="dv" style="color:${c.color}">${fmt(r.v)}</div>
+      </div>`).join('')
+      : '<div class="empty-state">لا يوجد صرف مسجّل لهذه الدولة في هذه الفترة.</div>'}
+  `;
+  document.getElementById('sheet').hidden = false;
+}
+
+function closeSheet(){ document.getElementById('sheet').hidden = true; }
+document.getElementById('sheetClose').addEventListener('click', closeSheet);
+document.getElementById('sheet').addEventListener('click', e=>{ if(e.target.id === 'sheet') closeSheet(); });
 
 function renderHistory(){
   const keys = Object.keys(state.entries).sort().reverse().slice(0,30);
@@ -558,8 +637,7 @@ document.getElementById('cur').addEventListener('change', e=>{
   queueSave(); renderAll();
 });
 
-document.getElementById('exp').addEventListener('click', ()=>{
-  const ta = document.getElementById('csv');
+function buildCsv(){
   const lines = ['date,' + COUNTRIES.map(c=>c.code).join(',') + ',total'];
   Object.keys(state.entries).sort().forEach(k=>{
     const rec = state.entries[k];
@@ -567,9 +645,31 @@ document.getElementById('exp').addEventListener('click', ()=>{
     const sum = COUNTRIES.reduce((a,c)=> a + (Number(rec[c.id])||0), 0);
     lines.push([k, ...vals, sum.toFixed(2)].join(','));
   });
-  ta.value = lines.join('\n');
+  return lines.join('\n');
+}
+
+document.getElementById('exp').addEventListener('click', ()=>{
+  const ta = document.getElementById('csv');
+  ta.value = buildCsv();
   ta.hidden = !ta.hidden;
   if(!ta.hidden){ ta.focus(); ta.select(); }
+});
+
+document.getElementById('dl').addEventListener('click', ()=>{
+  try{
+    const blob = new Blob(['\ufeff' + buildCsv()], {type:'text/csv;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ad-spend-${todayKey()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 4000);
+  }catch(e){
+    const ta = document.getElementById('csv');
+    ta.value = buildCsv(); ta.hidden = false; ta.focus(); ta.select();
+  }
 });
 
 document.getElementById('bak').addEventListener('click', ()=>{
