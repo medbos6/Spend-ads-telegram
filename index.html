@@ -55,10 +55,14 @@
   .stat b small{font-size:11.5px;color:var(--muted);margin-inline-end:3px}
   .stat.hot b{color:var(--gold)}
   .stat i{display:block;font-style:normal;font-size:10.5px;color:var(--muted);margin-top:3px}
-  .range{display:flex;gap:5px;margin-top:14px}
+  .range{
+    display:flex;gap:6px;margin-top:14px;overflow-x:auto;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch
+  }
+  .range::-webkit-scrollbar{display:none}
   .range button{
-    flex:1;padding:8px 2px;border-radius:10px;border:1px solid var(--line);
-    background:transparent;color:var(--muted);font-family:var(--ar);font-size:12px;cursor:pointer
+    flex:0 0 auto;padding:8px 13px;border-radius:10px;border:1px solid var(--line);white-space:nowrap;
+    background:transparent;color:var(--muted);font-family:var(--ar);font-size:12.5px;cursor:pointer
   }
   .range button[aria-pressed="true"]{background:var(--gold);border-color:var(--gold);color:#10202F;font-weight:600}
 
@@ -200,7 +204,8 @@
   <div class="range">
     <button data-range="today">اليوم</button>
     <button data-range="week">الأسبوع</button>
-    <button data-range="month">الشهر</button>
+    <button data-range="month">هذا الشهر</button>
+    <button data-range="lastmonth">الشهر الماضي</button>
     <button data-range="year">السنة</button>
     <button data-range="all" aria-pressed="true">الكل</button>
   </div>
@@ -354,18 +359,25 @@ function setStatus(txt, cls){
 }
 
 /* ---------- data helpers ---------- */
-function periodStart(p){
+function periodRange(p){
   const t = todayKey();
-  if(p === 'today') return t;
-  if(p === 'week')  return shift(t, -6);
-  if(p === 'month') return t.slice(0,7) + '-01';
-  if(p === 'year')  return t.slice(0,4) + '-01-01';
-  return '0000-01-01';
+  if(p === 'today') return {from:t, to:t};
+  if(p === 'week')  return {from:shift(t,-6), to:t};
+  if(p === 'month') return {from:t.slice(0,7) + '-01', to:t};
+  if(p === 'lastmonth'){
+    const y = Number(t.slice(0,4)), m = Number(t.slice(5,7));
+    const ly = m === 1 ? y - 1 : y;
+    const lm = m === 1 ? 12 : m - 1;
+    const mm = String(lm).padStart(2,'0');
+    const last = new Date(ly, lm, 0).getDate();
+    return {from:`${ly}-${mm}-01`, to:`${ly}-${mm}-${String(last).padStart(2,'0')}`};
+  }
+  if(p === 'year') return {from:t.slice(0,4) + '-01-01', to:t};
+  return {from:'0000-01-01', to:'9999-12-31'};
 }
 function inRange(key, p){
-  const per = p || range;
-  if(per === 'all') return true;
-  return key >= periodStart(per);
+  const r = periodRange(p || range);
+  return key >= r.from && key <= r.to;
 }
 function totals(p){
   const out = {}; let grand = 0, days = 0;
@@ -488,10 +500,12 @@ function renderDate(){
 
 function renderStats(){
   const defs = [
-    {p:'today', label:'اليوم',  hot:true},
-    {p:'week',  label:'آخر ٧ أيام'},
-    {p:'month', label:'هذا الشهر'},
-    {p:'year',  label:'هذه السنة'}
+    {p:'today',     label:'اليوم', hot:true},
+    {p:'week',      label:'آخر ٧ أيام'},
+    {p:'month',     label:'هذا الشهر'},
+    {p:'lastmonth', label:'الشهر الماضي'},
+    {p:'year',      label:'هذه السنة'},
+    {p:'all',       label:'كل الفترة'}
   ];
   document.getElementById('stats').innerHTML = defs.map(d=>{
     const t = totals(d.p);
@@ -544,7 +558,7 @@ function renderSummary(){
   });
 }
 
-const PERIOD_LABEL = {today:'اليوم', week:'آخر ٧ أيام', month:'هذا الشهر', year:'هذه السنة', all:'كل الفترة'};
+const PERIOD_LABEL = {today:'اليوم', week:'آخر ٧ أيام', month:'هذا الشهر', lastmonth:'الشهر الماضي', year:'هذه السنة', all:'كل الفترة'};
 
 function openCountry(id){
   const c = COUNTRIES.find(x=>x.id===id);
