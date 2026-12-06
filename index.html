@@ -180,6 +180,28 @@
   .drow .db i{display:block;height:100%;border-radius:99px}
   .drow .dv{flex:none;font-family:var(--mono);font-size:13.5px;font-weight:600;min-width:62px;text-align:end}
 
+  .addc{
+    width:100%;margin-top:11px;padding:10px;border-radius:12px;
+    border:1px dashed var(--line);background:transparent;color:var(--muted);
+    font-family:var(--ar);font-size:13px;cursor:pointer
+  }
+  .addbox{margin-top:10px;padding:12px;border-radius:13px;background:var(--surface-2);border:1px solid var(--line)}
+  .addbox[hidden]{display:none}
+  .addbox input{
+    width:100%;padding:11px 12px;margin-bottom:8px;
+    background:var(--surface);border:1px solid var(--line);border-radius:11px;
+    color:var(--text);font-family:var(--ar);font-size:14px
+  }
+  .addbox input:focus{outline:2px solid var(--gold);outline-offset:1px;border-color:transparent}
+  .addrow{display:flex;gap:8px}
+  .addrow input{flex:1}
+  .addbox .tools button.addgo{background:var(--gold);border-color:var(--gold);color:#FFFFFF;font-weight:600}
+  .delc{
+    width:100%;margin-top:14px;padding:11px;border-radius:12px;
+    background:transparent;border:1px solid var(--line);color:var(--danger);
+    font-family:var(--ar);font-size:13px;cursor:pointer
+  }
+
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -228,6 +250,18 @@
     <button id="next" aria-label="اليوم التالي">‹</button>
   </div>
   <div id="rows"></div>
+  <button id="addC" class="addc">+ إضافة دولة</button>
+  <div id="addBox" class="addbox" hidden>
+    <input id="cName" type="text" placeholder="اسم الدولة (مثال: تركيا)" maxlength="24" autocomplete="off">
+    <div class="addrow">
+      <input id="cFlag" type="text" placeholder="العلم 🇹🇷" maxlength="8" autocomplete="off">
+      <input id="cCode" type="text" placeholder="الرمز TR" maxlength="4" autocomplete="off">
+    </div>
+    <div class="tools">
+      <button id="cAdd" class="addgo">إضافة الدولة</button>
+      <button id="cCancel">إلغاء</button>
+    </div>
+  </div>
   <div class="daytotal">
     <span>مجموع اليوم</span>
     <b id="dayTotalWrap"><span id="daySym">$</span> <span class="num" id="dayTotal">0.00</span><i id="dayPending"></i></b>
@@ -283,7 +317,7 @@ const APP_MANIFEST = "data:application/manifest+json,%7B%22name%22%3A%22%D8%B3%D
 document.getElementById('mf').setAttribute('href', APP_MANIFEST);
 document.getElementById('ati').setAttribute('href', APP_ICON);
 
-const COUNTRIES = [
+const BASE_COUNTRIES = [
   {id:'us', name:'أمريكا',  code:'US', flag:'🇺🇸', color:'#6FA8FF'},
   {id:'es', name:'إسبانيا', code:'ES', flag:'🇪🇸', color:'#F2764B'},
   {id:'de', name:'ألمانيا', code:'DE', flag:'🇩🇪', color:'#F5C451'},
@@ -291,10 +325,21 @@ const COUNTRIES = [
   {id:'mx', name:'المكسيك', code:'MX', flag:'🇲🇽', color:'#C77DFF'},
   {id:'pl', name:'بولندا',  code:'PL', flag:'🇵🇱', color:'#FF7BA0'},
 ];
+
+/* الدول المضافة يدوياً تُحفظ مع البيانات وتُدمج مع القائمة الأساسية */
+const EXTRA_COLORS = ['#D1372B','#1F7A8C','#8E44AD','#B0761A','#2E7D32','#C2185B','#4A5FC1','#A14A2A'];
+let COUNTRIES = BASE_COUNTRIES.slice();
+function syncCountries(){
+  COUNTRIES = BASE_COUNTRIES.concat(Array.isArray(state.custom) ? state.custom : []);
+}
+function isCustom(id){
+  return Array.isArray(state.custom) && state.custom.some(c => c.id === id);
+}
+
 const SYM = {USD:'$', EUR:'€', SAR:'ر.س', PLN:'zł', TON:'TON'};
 const KEY = 'adspend:v1';
 
-let state = {currency:'USD', entries:{}, log:[]};
+let state = {currency:'USD', entries:{}, log:[], custom:[]};
 let day = todayKey();
 let range = 'all';
 let saveTimer = null;
@@ -323,6 +368,8 @@ function adopt(raw){
       state.currency = parsed.currency || 'USD';
       state.entries = parsed.entries || {};
       state.log = Array.isArray(parsed.log) ? parsed.log : [];
+      state.custom = Array.isArray(parsed.custom) ? parsed.custom : [];
+      syncCountries();
       return true;
     }
   }catch(e){}
@@ -460,6 +507,62 @@ function renderRows(){
   renderDayTotal();
 }
 
+function toggleAddBox(open){
+  const box = document.getElementById('addBox');
+  box.hidden = open === false ? true : !box.hidden;
+  if(!box.hidden){
+    document.getElementById('cName').value = '';
+    document.getElementById('cFlag').value = '';
+    document.getElementById('cCode').value = '';
+    document.getElementById('cName').focus();
+  }
+}
+
+function addCountry(){
+  const name = document.getElementById('cName').value.trim();
+  if(!name){ setStatus('اكتب اسم الدولة أولاً','err'); return; }
+  if(COUNTRIES.some(c => c.name === name)){ setStatus('هذه الدولة موجودة بالفعل','err'); return; }
+
+  const flag = document.getElementById('cFlag').value.trim() || '🏳️';
+  let code = document.getElementById('cCode').value.trim().toUpperCase();
+  if(!code) code = name.slice(0,3);
+  if(COUNTRIES.some(c => c.code === code)) code = code + (COUNTRIES.length + 1);
+
+  if(!Array.isArray(state.custom)) state.custom = [];
+  state.custom.push({
+    id: 'x' + Date.now().toString(36),
+    name, code, flag,
+    color: EXTRA_COLORS[state.custom.length % EXTRA_COLORS.length]
+  });
+
+  syncCountries();
+  persist();
+  toggleAddBox(false);
+  renderAll();
+  setStatus(`تمت إضافة ${flag} ${name} ✓`,'ok');
+}
+
+function removeCountry(id){
+  const c = COUNTRIES.find(x => x.id === id);
+  if(!c) return;
+  if(!confirm(`سيتم حذف ${c.name} وكل المبالغ المسجّلة لها. هل تريد المتابعة؟`)) return;
+
+  state.custom = (state.custom || []).filter(x => x.id !== id);
+  Object.keys(state.entries).forEach(k => {
+    delete state.entries[k][id];
+    if(Object.keys(state.entries[k]).length === 0) delete state.entries[k];
+  });
+  state.log = (state.log || [])
+    .map(e => ({...e, adds: e.adds.filter(a => a.c !== id)}))
+    .filter(e => e.adds.length);
+
+  syncCountries();
+  persist();
+  closeSheet();
+  renderAll();
+  setStatus(`تم حذف ${c.name}`,'ok');
+}
+
 function commit(){
   const adds = [];
   document.querySelectorAll('#rows input').forEach(inp=>{
@@ -585,7 +688,10 @@ function openCountry(id){
         <div class="dv" style="color:${c.color}">${fmt(r.v)}</div>
       </div>`).join('')
       : '<div class="empty-state">لا يوجد صرف مسجّل لهذه الدولة في هذه الفترة.</div>'}
+    ${isCustom(id) ? `<button class="delc" id="delC">حذف ${c.name} من القائمة</button>` : ''}
   `;
+  const del = document.getElementById('delC');
+  if(del) del.addEventListener('click', ()=> removeCountry(id));
   document.getElementById('sheet').hidden = false;
 }
 
@@ -617,6 +723,11 @@ function renderAll(){ renderDate(); renderRows(); renderSummary(); renderHistory
 
 /* ---------- controls ---------- */
 document.getElementById('saveBtn').addEventListener('click', commit);
+document.getElementById('addC').addEventListener('click', ()=> toggleAddBox());
+document.getElementById('cCancel').addEventListener('click', ()=> toggleAddBox(false));
+document.getElementById('cAdd').addEventListener('click', addCountry);
+document.getElementById('cName').addEventListener('keydown', e=>{ if(e.key === 'Enter') addCountry(); });
+document.getElementById('cCode').addEventListener('keydown', e=>{ if(e.key === 'Enter') addCountry(); });
 
 document.getElementById('undo').addEventListener('click', ()=>{
   const last = state.log.pop();
@@ -711,6 +822,7 @@ document.getElementById('wipe').addEventListener('click', async ()=>{
 /* ---------- boot ---------- */
 (async ()=>{
   await load();
+  syncCountries();
   document.getElementById('cur').value = state.currency;
   renderAll();
 })();
