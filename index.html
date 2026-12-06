@@ -196,8 +196,14 @@
   .addrow{display:flex;gap:8px}
   .addrow input{flex:1}
   .addbox .tools button.addgo{background:var(--gold);border-color:var(--gold);color:#FFFFFF;font-weight:600}
-  .delc{
+  .editc{
     width:100%;margin-top:14px;padding:11px;border-radius:12px;
+    background:var(--surface-2);border:1px solid var(--line);color:var(--text);
+    font-family:var(--ar);font-size:13px;cursor:pointer
+  }
+  .hintline{font-size:11px;color:var(--muted);margin-top:8px;text-align:center}
+  .delc{
+    width:100%;margin-top:10px;padding:11px;border-radius:12px;
     background:transparent;border:1px solid var(--line);color:var(--danger);
     font-family:var(--ar);font-size:13px;cursor:pointer
   }
@@ -330,7 +336,12 @@ const BASE_COUNTRIES = [
 const EXTRA_COLORS = ['#D1372B','#1F7A8C','#8E44AD','#B0761A','#2E7D32','#C2185B','#4A5FC1','#A14A2A'];
 let COUNTRIES = BASE_COUNTRIES.slice();
 function syncCountries(){
-  COUNTRIES = BASE_COUNTRIES.concat(Array.isArray(state.custom) ? state.custom : []);
+  const ed = state.edits || {};
+  COUNTRIES = BASE_COUNTRIES.concat(Array.isArray(state.custom) ? state.custom : [])
+    .map(c => ed[c.id] ? {...c, ...ed[c.id]} : c);
+}
+function original(id){
+  return BASE_COUNTRIES.concat(Array.isArray(state.custom) ? state.custom : []).find(c => c.id === id);
 }
 function isCustom(id){
   return Array.isArray(state.custom) && state.custom.some(c => c.id === id);
@@ -339,7 +350,7 @@ function isCustom(id){
 const SYM = {USD:'$', EUR:'€', SAR:'ر.س', PLN:'zł', TON:'TON'};
 const KEY = 'adspend:v1';
 
-let state = {currency:'USD', entries:{}, log:[], custom:[]};
+let state = {currency:'USD', entries:{}, log:[], custom:[], edits:{}};
 let day = todayKey();
 let range = 'all';
 let saveTimer = null;
@@ -369,6 +380,7 @@ function adopt(raw){
       state.entries = parsed.entries || {};
       state.log = Array.isArray(parsed.log) ? parsed.log : [];
       state.custom = Array.isArray(parsed.custom) ? parsed.custom : [];
+      state.edits = (parsed.edits && typeof parsed.edits === 'object') ? parsed.edits : {};
       syncCountries();
       return true;
     }
@@ -542,6 +554,33 @@ function addCountry(){
   setStatus(`تمت إضافة ${flag} ${name} ✓`,'ok');
 }
 
+function saveEdit(id){
+  const o = original(id);
+  const name = document.getElementById('eName').value.trim();
+  const flag = document.getElementById('eFlag').value.trim();
+  const code = document.getElementById('eCode').value.trim().toUpperCase();
+
+  if(!state.edits) state.edits = {};
+
+  if(!name && !flag && !code){
+    delete state.edits[id];
+    syncCountries(); persist(); renderAll(); openCountry(id);
+    setStatus(`تمت استعادة الاسم الأصلي: ${o.name}`,'ok');
+    return;
+  }
+  if(name && COUNTRIES.some(c => c.id !== id && c.name === name)){
+    setStatus('يوجد اسم مطابق لدولة أخرى','err'); return;
+  }
+
+  state.edits[id] = {
+    name: name || o.name,
+    flag: flag || o.flag,
+    code: code || o.code
+  };
+  syncCountries(); persist(); renderAll(); openCountry(id);
+  setStatus('تم حفظ التعديل ✓','ok');
+}
+
 function removeCountry(id){
   const c = COUNTRIES.find(x => x.id === id);
   if(!c) return;
@@ -688,8 +727,25 @@ function openCountry(id){
         <div class="dv" style="color:${c.color}">${fmt(r.v)}</div>
       </div>`).join('')
       : '<div class="empty-state">لا يوجد صرف مسجّل لهذه الدولة في هذه الفترة.</div>'}
+    <button class="editc" id="editC">تعديل الاسم والرمز</button>
+    <div class="addbox" id="editBox" hidden>
+      <input id="eName" type="text" value="${c.name}" placeholder="اسم الدولة" maxlength="24" autocomplete="off">
+      <div class="addrow">
+        <input id="eFlag" type="text" value="${c.flag}" placeholder="العلم" maxlength="8" autocomplete="off">
+        <input id="eCode" type="text" value="${c.code}" placeholder="الرمز" maxlength="5" autocomplete="off">
+      </div>
+      <div class="tools">
+        <button id="eSave" class="addgo">حفظ التعديل</button>
+        <button id="eCancel">إلغاء</button>
+      </div>
+      <div class="hintline">اترك الخانات فارغة ثم احفظ لاستعادة الاسم الأصلي.</div>
+    </div>
     ${isCustom(id) ? `<button class="delc" id="delC">حذف ${c.name} من القائمة</button>` : ''}
   `;
+  const eb = document.getElementById('editBox');
+  document.getElementById('editC').addEventListener('click', ()=>{ eb.hidden = !eb.hidden; });
+  document.getElementById('eCancel').addEventListener('click', ()=>{ eb.hidden = true; });
+  document.getElementById('eSave').addEventListener('click', ()=> saveEdit(id));
   const del = document.getElementById('delC');
   if(del) del.addEventListener('click', ()=> removeCountry(id));
   document.getElementById('sheet').hidden = false;
