@@ -295,7 +295,7 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><div class="card-title">المزامنة مع مهامي</div></div>
+  <div class="card-head"><div class="card-title">المزامنة مع مهامي · الحساب الرسمي</div></div>
   <div class="sub" id="syncState" aria-live="polite" style="margin:0 0 10px"></div>
   <div id="syncOff">
     <input id="syncCode" class="syncin" type="password" placeholder="الصق رمز المزامنة من مهامي" aria-label="رمز المزامنة" autocomplete="off" spellcheck="false">
@@ -898,7 +898,7 @@ document.getElementById('wipe').addEventListener('click', async ()=>{
 /* ---------- المزامنة مع مهامي ----------
    كل تعديل يُسجَّل في state.sync.dirty مع وقته حتى يصل إلى مهامي، ثم تُطبَّق تعديلات مهامي هنا.
    الرمز يُحفظ وحده في هذا الهاتف (LINK_KEY)، ولا يدخل في النسخة الاحتياطية. */
-const LINK_KEY = 'adspend:link';
+const LINK_KEY = 'adspend:link', BOOK = 'a';      // a = الحساب الرسمي في مهامي
 const RETRY = [4000, 12000];              // مهامي ينام، وقد يتأخر أول رد حتى يستيقظ
 let link = null, shadow = null, syncBusy = false, syncAgain = false, syncTimer = null, syncTry = 0;
 try{ link = JSON.parse(localStorage.getItem(LINK_KEY)); }catch(e){}
@@ -932,7 +932,7 @@ function pendingCount(){ return state.sync ? Object.keys(state.sync.dirty).lengt
 function renderSync(){
   document.getElementById('syncOff').hidden = !!link;
   document.getElementById('syncTools').hidden = !link;
-  if(!link) syncSay('أنشئ الرمز في مهامي ← الأرباح ← المزامنة، ثم الصقه هنا مرة واحدة.');
+  if(!link) syncSay('أنشئ الرمز في مهامي ← الأرباح ← الحساب الرسمي ← المزامنة، ثم الصقه هنا مرة واحدة.');
   else if(state.sync && state.sync.at) syncSay('آخر مزامنة: ' + new Date(state.sync.at).toLocaleString('ar-u-nu-latn', {day:'numeric', month:'long', hour:'2-digit', minute:'2-digit'}));
 }
 function syncSoon(ms){
@@ -996,7 +996,7 @@ async function syncNow(){
   try{
     const res = await fetch(link.url + '/api/spend/sync', {method:'POST', signal:stop.signal,
       headers:{'Content-Type':'application/json', 'X-Sync-Key':link.key},
-      body: JSON.stringify({now:Date.now(), since:state.sync.rev,
+      body: JSON.stringify({book:BOOK, now:Date.now(), since:state.sync.rev,
         cells: Object.keys(sent.dirty).map(k => { const [d, c] = k.split('|'); return [d, c, Math.round((Number((state.entries[d] || {})[c]) || 0)*100)/100, sent.dirty[k]]; }),
         countries: Object.keys(sent.lands).map(id => { const c = COUNTRIES.find(x => x.id === id);
           return c ? {id, name:c.name, code:c.code, flag:c.flag, color:c.color, t:sent.lands[id]} : {id, deleted:true, t:sent.lands[id]}; }),
