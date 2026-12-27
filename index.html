@@ -41,6 +41,10 @@
   .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
   .card-title{font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.3px}
 
+  .syncin{width:100%;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;color:var(--text);font:inherit;padding:11px 12px;outline:none}
+  .syncin:focus{border-color:var(--gold)}
+  .sub.err{color:var(--danger)}
+
   /* ---- hero ---- */
   .hero{background:linear-gradient(160deg,#16293F 0%,#101E2E 100%)}
   .grand{font-size:34px;font-weight:600;color:var(--gold);letter-spacing:-1px}
@@ -291,6 +295,19 @@
 </div>
 
 <div class="card">
+  <div class="card-head"><div class="card-title">المزامنة مع مهامي</div></div>
+  <div class="sub" id="syncState" aria-live="polite" style="margin:0 0 10px"></div>
+  <div id="syncOff">
+    <input id="syncCode" class="syncin" type="password" placeholder="الصق رمز المزامنة من مهامي" aria-label="رمز المزامنة" autocomplete="off" spellcheck="false">
+    <div class="tools" style="margin-top:8px"><button id="syncOn" class="addgo">تشغيل المزامنة</button></div>
+  </div>
+  <div class="tools" id="syncTools" hidden>
+    <button id="syncNow">مزامنة الآن</button>
+    <button id="syncStop">إيقاف المزامنة</button>
+  </div>
+</div>
+
+<div class="card">
   <div class="tools">
     <button id="dl">تنزيل CSV</button>
     <button id="exp">نسخ CSV</button>
@@ -371,7 +388,7 @@ function niceDate(key){
 }
 
 /* ---------- storage ---------- */
-function adopt(raw){
+function adopt(raw, keepSync){
   if(!raw) return false;
   try{
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -381,6 +398,7 @@ function adopt(raw){
       state.log = Array.isArray(parsed.log) ? parsed.log : [];
       state.custom = Array.isArray(parsed.custom) ? parsed.custom : [];
       state.edits = (parsed.edits && typeof parsed.edits === 'object') ? parsed.edits : {};
+      if(keepSync) state.sync = parsed.sync || null;
       syncCountries();
       return true;
     }
@@ -391,23 +409,25 @@ async function load(){
   let done = false;
   try{
     const r = await window.storage.get(KEY, false);
-    if(r && r.value) done = adopt(r.value);
+    if(r && r.value) done = adopt(r.value, true);
   }catch(e){}
   if(!done){
-    try{ done = adopt(localStorage.getItem(KEY)); }catch(e){}
+    try{ done = adopt(localStorage.getItem(KEY), true); }catch(e){}
   }
 }
 function queueSave(){
   setStatus('جارٍ الحفظ…','');
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(persist, 500);
+  saveTimer = setTimeout(()=>{ saveTimer = null; persist(); }, 500);
 }
-async function persist(){
+async function persist(fromSync){
+  if(!fromSync){ track(); syncSoon(); }
   const payload = JSON.stringify(state);
   let cloud = false, local = false;
   try{ cloud = !!(await window.storage.set(KEY, payload, false)); }catch(e){}
   try{ localStorage.setItem(KEY, payload); local = true; }catch(e){}
 
+  if(fromSync) return;
   if(cloud) setStatus('تم الحفظ ✓','ok');
   else if(local) setStatus('تم الحفظ على هذا الجهاز ✓','ok');
   else setStatus('تعذّر الحفظ — انسخ النسخة الاحتياطية أسفل الصفحة','err');
@@ -855,7 +875,7 @@ document.getElementById('dl').addEventListener('click', ()=>{
 
 document.getElementById('bak').addEventListener('click', ()=>{
   const box = document.getElementById('bakBox');
-  document.getElementById('bakText').value = JSON.stringify(state);
+  document.getElementById('bakText').value = JSON.stringify({...state, sync:undefined});
   box.hidden = !box.hidden;
 });
 
@@ -869,18 +889,178 @@ document.getElementById('restore').addEventListener('click', async ()=>{
 });
 
 document.getElementById('wipe').addEventListener('click', async ()=>{
-  if(!confirm('سيتم حذف كل المبالغ المسجّلة لكل الدول. هل تريد المتابعة؟')) return;
+  if(!confirm('سيتم حذف كل المبالغ المسجّلة لكل الدول' + (link ? '، ومن مهامي أيضاً' : '') + '. هل تريد المتابعة؟')) return;
   state.entries = {};
   await persist();
   renderAll();
+});
+
+/* ---------- المزامنة مع مهامي ----------
+   كل تعديل يُسجَّل في state.sync.dirty مع وقته حتى يصل إلى مهامي، ثم تُطبَّق تعديلات مهامي هنا.
+   الرمز يُحفظ وحده في هذا الهاتف (LINK_KEY)، ولا يدخل في النسخة الاحتياطية. */
+const LINK_KEY = 'adspend:link';
+const RETRY = [4000, 12000];              // مهامي ينام، وقد يتأخر أول رد حتى يستيقظ
+let link = null, shadow = null, syncBusy = false, syncAgain = false, syncTimer = null, syncTry = 0;
+try{ link = JSON.parse(localStorage.getItem(LINK_KEY)); }catch(e){}
+
+function snapshot(){
+  const cells = {}, lands = {};
+  Object.keys(state.entries).forEach(d => Object.keys(state.entries[d]).forEach(c => {
+    const v = Number(state.entries[d][c]); if(v > 0) cells[d + '|' + c] = Math.round(v*100)/100; }));
+  COUNTRIES.forEach(c => { lands[c.id] = JSON.stringify([c.name, c.code, c.flag, c.color]); });
+  return {cells, lands, currency: state.currency};
+}
+/* يقارن الحالي بآخر نسخة معروفة ويسجّل ما تغيّر */
+function track(){
+  const now = snapshot(), old = shadow; shadow = now;
+  if(!state.sync || !old) return;
+  const t = Date.now(), diff = (a, b, into) => new Set([...Object.keys(a), ...Object.keys(b)]).forEach(k => { if(a[k] !== b[k]) into[k] = t; });
+  diff(now.cells, old.cells, state.sync.dirty);
+  diff(now.lands, old.lands, state.sync.lands);
+  if(now.currency !== old.currency) state.sync.cur = t;
+}
+/* أول ربط: كل المسجّل يُرسل. القديم وقته 1، فلا يغلب تعديلاً في مهامي */
+function offerAll(){
+  const was = state.sync || {dirty:{}, lands:{}, cur:0}, now = snapshot(), dirty = {}, lands = {};
+  Object.keys(now.cells).forEach(k => dirty[k] = 1);
+  (state.log || []).forEach(e => e.adds.forEach(a => { const k = e.d + '|' + a.c; if(k in dirty) dirty[k] = Math.max(dirty[k], e.ts || 1); }));
+  COUNTRIES.forEach(c => { if(isCustom(c.id) || (state.edits || {})[c.id]) lands[c.id] = 1; });
+  state.sync = {rev:0, dirty:{...dirty, ...was.dirty}, lands:{...lands, ...was.lands}, cur: was.cur || 1, at: 0};
+}
+function syncSay(txt, err){ const el = document.getElementById('syncState'); el.textContent = txt; el.className = 'sub' + (err ? ' err' : ''); }
+function pendingCount(){ return state.sync ? Object.keys(state.sync.dirty).length + Object.keys(state.sync.lands).length : 0; }
+function renderSync(){
+  document.getElementById('syncOff').hidden = !!link;
+  document.getElementById('syncTools').hidden = !link;
+  if(!link) syncSay('أنشئ الرمز في مهامي ← الأرباح ← المزامنة، ثم الصقه هنا مرة واحدة.');
+  else if(state.sync && state.sync.at) syncSay('آخر مزامنة: ' + new Date(state.sync.at).toLocaleString('ar-u-nu-latn', {day:'numeric', month:'long', hour:'2-digit', minute:'2-digit'}));
+}
+function syncSoon(ms){
+  if(!link) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms === undefined ? 700 : ms);
+}
+/* يعيد الرسم دون أن يضيع ما يُكتب الآن */
+function renderKeep(){
+  const typed = {}, act = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.c : null;
+  document.querySelectorAll('#rows input').forEach(i => { if(i.value) typed[i.dataset.c] = i.value; });
+  document.getElementById('cur').value = state.currency;
+  renderAll();
+  document.querySelectorAll('#rows input').forEach(i => {
+    if(typed[i.dataset.c]){ i.value = typed[i.dataset.c]; i.classList.add('filled'); }
+    if(act && i.dataset.c === act) i.focus({preventScroll:true});
+  });
+  refreshPending();
+}
+function applyRemote(r){
+  let changed = false;
+  const s = state.sync;
+  (r.countries || []).forEach(c => {
+    if(s.lands[c.id]) return;
+    const mine = COUNTRIES.find(x => x.id === c.id);
+    if(c.deleted){
+      if(!isCustom(c.id)) return;
+      state.custom = state.custom.filter(x => x.id !== c.id); delete state.edits[c.id]; changed = true;
+      Object.keys(state.entries).forEach(d => { delete state.entries[d][c.id]; if(!Object.keys(state.entries[d]).length) delete state.entries[d]; });
+    }else if(!mine || ['name','code','flag','color'].some(k => mine[k] !== c[k])){
+      const v = {name:c.name, code:c.code, flag:c.flag, color:c.color}, base = BASE_COUNTRIES.find(b => b.id === c.id);
+      if(!base){
+        const at = state.custom.findIndex(x => x.id === c.id);
+        if(at < 0) state.custom.push({id:c.id, ...v}); else state.custom[at] = {id:c.id, ...v};
+        delete state.edits[c.id];
+      }else if(['name','code','flag'].every(k => base[k] === c[k])) delete state.edits[c.id];
+      else state.edits[c.id] = {name:c.name, flag:c.flag, code:c.code};
+      changed = true;
+    }
+    syncCountries();
+  });
+  (r.cells || []).forEach(([d, c, v]) => {
+    if(s.dirty[d + '|' + c]) return;
+    const cur = Number((state.entries[d] || {})[c]) || 0;
+    if(Math.abs(cur - v) < 0.005) return;
+    changed = true;
+    if(v > 0) (state.entries[d] = state.entries[d] || {})[c] = v;
+    else{ delete state.entries[d][c]; if(!Object.keys(state.entries[d]).length) delete state.entries[d]; }
+  });
+  if(r.currency && !s.cur && r.currency !== state.currency){ state.currency = r.currency; changed = true; }
+  return changed;
+}
+async function syncNow(){
+  if(!link) return;
+  if(syncBusy){ syncAgain = true; return; }
+  clearTimeout(syncTimer);
+  if(!state.sync){ offerAll(); }
+  syncBusy = true; syncAgain = false; syncSay('جارٍ المزامنة…');
+  const sent = {dirty:{...state.sync.dirty}, lands:{...state.sync.lands}, cur:state.sync.cur}, from = link;
+  const stop = new AbortController(), clock = setTimeout(() => stop.abort(), 40000);
+  let r = null, fail = '', again = false;
+  try{
+    const res = await fetch(link.url + '/api/spend/sync', {method:'POST', signal:stop.signal,
+      headers:{'Content-Type':'application/json', 'X-Sync-Key':link.key},
+      body: JSON.stringify({now:Date.now(), since:state.sync.rev,
+        cells: Object.keys(sent.dirty).map(k => { const [d, c] = k.split('|'); return [d, c, Math.round((Number((state.entries[d] || {})[c]) || 0)*100)/100, sent.dirty[k]]; }),
+        countries: Object.keys(sent.lands).map(id => { const c = COUNTRIES.find(x => x.id === id);
+          return c ? {id, name:c.name, code:c.code, flag:c.flag, color:c.color, t:sent.lands[id]} : {id, deleted:true, t:sent.lands[id]}; }),
+        currency: sent.cur ? {v:state.currency, t:sent.cur} : undefined})});
+    const body = await res.json().catch(() => null);
+    if(res.ok && body && body.rev !== undefined) r = body;
+    else if(res.status === 401) fail = 'الرمز لم يعد صالحاً. أوقف المزامنة ثم الصق رمزاً جديداً من مهامي.';
+    else if(res.status === 400 || res.status === 413) fail = 'رفض مهامي البيانات: ' + ((body && body.error) || res.status);
+    else again = true;
+  }catch(e){ again = true; }
+  clearTimeout(clock); syncBusy = false;
+  if(link !== from) return;                 // أُوقفت المزامنة أثناء الطلب
+  if(r){
+    syncTry = 0;
+    track();                                // تعديل حدث أثناء الطلب يبقى للمرة القادمة
+    const s = state.sync;
+    Object.keys(sent.dirty).forEach(k => { if(s.dirty[k] === sent.dirty[k]) delete s.dirty[k]; });
+    Object.keys(sent.lands).forEach(k => { if(s.lands[k] === sent.lands[k]) delete s.lands[k]; });
+    if(s.cur === sent.cur) s.cur = 0;
+    const changed = applyRemote(r);
+    s.rev = r.rev; s.at = Date.now(); shadow = snapshot();
+    await persist(true);
+    if(changed) renderKeep();
+    renderSync();
+    if(syncAgain) syncSoon();
+    return;
+  }
+  if(fail){ syncSay(fail, true); return; }
+  const n = pendingCount();
+  if(again && navigator.onLine !== false && syncTry < RETRY.length){ syncSay('مهامي يستيقظ، سأعيد المحاولة…'); syncSoon(RETRY[syncTry++]); return; }
+  syncTry = 0;
+  syncSay(n ? 'تعذّر الوصول إلى مهامي. تعديلاتك محفوظة هنا وستُرسل عند فتح اللوحة.' : 'تعذّر الوصول إلى مهامي الآن.', true);
+}
+document.getElementById('syncOn').addEventListener('click', ()=>{
+  const m = /^(https:\/\/[a-z0-9.-]+|http:\/\/(?:localhost|127\.0\.0\.1):\d+)\/#([\w-]{30,80})$/i.exec(document.getElementById('syncCode').value.trim());
+  if(!m){ syncSay('الرمز غير صحيح. انسخه كاملاً من مهامي.', true); return; }
+  link = {url:m[1], key:m[2]};
+  try{ localStorage.setItem(LINK_KEY, JSON.stringify(link)); }catch(e){}
+  document.getElementById('syncCode').value = '';
+  offerAll(); persist(true); renderSync(); syncTry = 0; syncNow();
+});
+document.getElementById('syncNow').addEventListener('click', ()=>{ syncTry = 0; syncNow(); });
+document.getElementById('syncStop').addEventListener('click', ()=>{
+  if(!confirm('ستبقى بياناتك في اللوحة وفي مهامي، لكن لن ينتقل الجديد بينهما. هل تريد إيقاف المزامنة؟')) return;
+  link = null; clearTimeout(syncTimer);
+  try{ localStorage.removeItem(LINK_KEY); }catch(e){}
+  renderSync();
+});
+window.addEventListener('online', ()=>{ syncTry = 0; syncSoon(); });
+document.addEventListener('visibilitychange', async ()=>{
+  if(document.hidden || !link || syncBusy) return;
+  if(!saveTimer){ await load(); shadow = snapshot(); renderKeep(); }   // ربما عُدّلت في نافذة أخرى
+  syncTry = 0; syncSoon(0);
 });
 
 /* ---------- boot ---------- */
 (async ()=>{
   await load();
   syncCountries();
+  shadow = snapshot();
   document.getElementById('cur').value = state.currency;
   renderAll();
+  renderSync();
+  if(link) syncNow();
 })();
 </script>
 </body>
